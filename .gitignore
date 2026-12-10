@@ -1,0 +1,9 @@
+.local/
+build/
+app/build/
+local.properties
+dist/
+*.iml
+.gradle/
+.kotlin/
+*.apk
