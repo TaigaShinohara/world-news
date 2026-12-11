@@ -2,6 +2,7 @@ package com.taigashinohara.worldnews
 
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -261,7 +262,7 @@ val activity = launch()
 assertTrue(clickTagged(activity, "tab-1"))
 val texts = allTexts(activity.window.decorView)
 assertTrue(texts.any { it.contains("保存／ふりかえり")})
-assertTrue(texts.any { it.contains("過去の10件")})
+assertTrue(texts.any { it.contains("過去の日の10件")})
 assertTrue("past days' articles are listed", texts.count { it.contains("【サンプル】")} >= 20)
 shot(activity, "saved")
 }
@@ -347,7 +348,7 @@ val texts = allTexts(activity.window.decorView)
 // (Nano is English-first), and the displayed lines are the ML Kit
 // translations of the generated English lines — hence the fake
 // translator's 訳文： prefix over the fake summarizer's EN lines.
-assertTrue("summary trial label", texts.any { it == "端末内AIの要約（試行）" })
+assertTrue("summary trial label", texts.any { it == "端末内AIの要約（お試し）" })
 assertTrue("summary line labels", texts.any { it == "起きたこと" } &&
 texts.any { it == "なぜ大事" } && texts.any { it == "影響" })
 assertTrue("summary body is the translated generation",
@@ -371,8 +372,8 @@ val texts = allTexts(activity.window.decorView)
 // Unsupported device: no summary block, one quiet status line, and
 // the rest of the sheet is exactly as before.
 assertTrue("quiet unsupported status",
-texts.any { it == "この端末では端末内AIは未対応です" })
-assertTrue("no summary label", texts.none { it == "端末内AIの要約（試行）" })
+texts.any { it == "この端末では要約機能は使えません" })
+assertTrue("no summary label", texts.none { it == "端末内AIの要約（お試し）" })
 assertTrue("sheet still complete", texts.any { it.contains("原文を開く") } &&
 texts.any { it == "保存する" })
 }
@@ -388,7 +389,7 @@ val activity = launch()
 assertTrue("open BBC one sheet", clickTagged(activity, "article-$bbcOneId"))
 var texts = allTexts(activity.window.decorView)
 assertTrue("prep status visible",
-texts.any { it == "端末内AIの要約にはモデルの取得が必要です" })
+texts.any { it == "要約用モデルの取得が必要です（容量が大きいためWi-Fi推奨）" })
 assertTrue("no generation before download", fake.summarizeCalls == 0)
 assertTrue("download button exists",
 activity.window.decorView.findViewWithTag<View>("summary-download") != null)
@@ -397,7 +398,7 @@ awaitSummariesSettled(activity)
 assertTrue("download called once", fake.downloadCalls == 1)
 texts = allTexts(activity.window.decorView)
 assertTrue("summary appears after download",
-texts.any { it == "端末内AIの要約（試行）" } &&
+texts.any { it == "端末内AIの要約（お試し）" } &&
 texts.any { it.contains("訳文：What happened EN") })
 }
 
@@ -454,7 +455,7 @@ val texts = allTexts(activity.window.decorView)
 // summary is shown and no failure was recorded.
 assertTrue("two attempts", fake.summarizeCalls == 2)
 assertTrue("summary shown after retry",
-texts.any { it == "端末内AIの要約（試行）" } &&
+texts.any { it == "端末内AIの要約（お試し）" } &&
 texts.any { it.contains("訳文：What happened EN") })
 assertTrue("no failure note", texts.none { it.contains("要約を作れませんでした") })
 }
@@ -475,10 +476,10 @@ val texts = allTexts(activity.window.decorView)
 // promoted and the summary block shows as usual.
 assertTrue("probe generated once", fake.summarizeCalls == 1)
 assertTrue("summary shown after probe",
-texts.any { it == "端末内AIの要約（試行）" } &&
+texts.any { it == "端末内AIの要約（お試し）" } &&
 texts.any { it.contains("訳文：What happened EN") })
 assertTrue("no check-failed line left",
-texts.none { it == "端末内AIを確認できませんでした" })
+texts.none { it == "要約用AIの状態を確認できませんでした" })
 }
 
 @Test
@@ -496,9 +497,11 @@ val texts = allTexts(activity.window.decorView)
 // The probe also failed (after the one waited retry): no summary
 // block, just the quiet check-failed line; the sheet is complete.
 assertTrue("probe retried once", fake.summarizeCalls == 2)
-assertTrue("quiet check-failed status",
-texts.any { it == "端末内AIを確認できませんでした" })
-assertTrue("no summary label", texts.none { it == "端末内AIの要約（試行）" })
+assertTrue("failure category shown even after a failed probe",
+texts.any { it == "要約を作れませんでした（生成エラー）" })
+assertTrue("check-failed note shown inside the failure box",
+texts.any { it == "要約用AIの状態を確認できませんでした" })
+assertTrue("retry offered", activity.window.decorView.findViewWithTag<View>("summary-retry") != null)
 assertTrue("sheet still complete", texts.any { it == "保存する" })
 }
 
@@ -515,7 +518,7 @@ val texts = allTexts(activity.window.decorView)
 // shrinking budgets); the third round parsed and shows.
 assertTrue("three generations", fake.summarizeCalls == 3)
 assertTrue("summary shown after parse retries",
-texts.any { it == "端末内AIの要約（試行）" } &&
+texts.any { it == "端末内AIの要約（お試し）" } &&
 texts.any { it.contains("訳文：What happened EN") })
 assertTrue("no failure note", texts.none { it.contains("要約を作れませんでした") })
 }
@@ -582,7 +585,8 @@ val firstTag = "article-" + com.taigashinohara.worldnews.data.SampleData
 assertTrue("open sheet", clickTagged(activity, firstTag))
 val overlay = activity.window.decorView.findViewWithTag<ViewGroup>("sheet-overlay")
 assertNotNull(overlay)
-val panel = overlay.getChildAt(0)
+// The panel now sits inside the sheet's ScrollView (v0.15).
+val panel = (overlay.getChildAt(0) as ScrollView).getChildAt(0)
 assertEquals("sheet panel bottom padding carries the inset",
 com.taigashinohara.worldnews.ui.Ui.dp(activity, 20) + bottomPx,
 panel.paddingBottom)

@@ -129,6 +129,33 @@ object Ui {
             strokeWidthPx = dp(context, 1).toFloat(),
         )
 
+    /**
+     * Minimum touch target (v0.15, UX review): a small visible control is
+     * wrapped in a frame at least 48dp tall and wide, so the finger target
+     * meets the usual 48dp guideline while the control keeps its size. A
+     * tap anywhere in the frame performs the control's own click. The
+     * wrapper alone is read by TalkBack (the control is hidden from it).
+     */
+    fun touchTarget(context: Context, control: View): FrameLayout {
+        control.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        return FrameLayout(context).apply {
+            minimumHeight = dp(context, 48)
+            minimumWidth = dp(context, 48)
+            isClickable = true
+            isFocusable = true
+            contentDescription = control.contentDescription
+            addView(
+                control,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
+            setOnClickListener { control.performClick() }
+        }
+    }
+
     // ---- Source identity as shape (noise audit v2) ---------------------
     // The source is carried by a fixed colour + a short badge, never by a
     // repeated "出典：" text line. Colour is never the only cue: the badge
@@ -145,7 +172,7 @@ object Ui {
 
     fun sourceShort(sourceName: String): String = when (sourceName) {
         "BBC" -> "BBC"
-        "Al Jazeera" -> "AJ"
+        "Al Jazeera" -> "Al Jazeera"
         "The Guardian" -> "Guardian"
         else -> sourceName.removeSuffix("（サンプル）").take(5)
     }
@@ -257,6 +284,12 @@ interface ScreenCallbacks {
     fun onNeedsTranslation(article: Article)
     fun onNeedsSummary(article: Article)
     fun onDownloadSummaryModel()
+
+    /** v0.15: the user asks for another try at a failed translation. */
+    fun onRetryTranslation(article: Article)
+
+    /** v0.15: the user asks for another try at a failed summary. */
+    fun onRetrySummary(article: Article)
 }
 
 /**
@@ -317,6 +350,10 @@ data class SummaryUiState(
     val failedIds: Set<String> = emptySet(),
     val failureReasons: Map<String, SummaryFailure> = emptyMap(),
     val failureDetails: Map<String, String> = emptyMap(),
+    /** v0.15: generations running longer than the slow hint. */
+    val slowIds: Set<String> = emptySet(),
+    /** v0.15: bytes of the summary model downloaded so far (0 = unknown). */
+    val downloadedBytes: Long = 0L,
 ) {
     /** The summary to display for [article], or null when none exists. */
     fun displayFor(article: Article): Summary? =
@@ -329,11 +366,30 @@ data class SummaryUiState(
 
 object Screens {
 
+    /** Summary states in which the 「なぜ大事」 source is worth a hint (v0.15). */
+    private val SUMMARY_HINT_STATES = setOf(
+        SummaryModelState.CHECK_FAILED,
+        SummaryModelState.AVAILABLE,
+        SummaryModelState.DOWNLOADABLE,
+        SummaryModelState.DOWNLOADING,
+        SummaryModelState.FAILED,
+    )
+
+    /** One-line hint under the banner (v0.15, UX review item 3). */
+    const val SUMMARY_HINT = "記事を開くと、端末内AIで「なぜ大事」を作ります"
+
     /**
      * One article as a shape-grouped block (noise audit v2): a source-
      * coloured left bar + whitespace define the item — no divider line —
      * and the meta row is two shapes (number chip + source badge) instead
      * of the STAGE text label and the "出典：" text line.
+     *
+     * v0.15 (UX review): a read article is no longer faded to 50% opacity;
+     * its title takes the muted tone instead (full-strength text, still
+     * clearly quieter). An RSS row with a cached on-device summary shows
+     * that summary's 「なぜ大事」 line in place of the excerpt, and a failed
+     * translation offers 「もう一度」. The TalkBack label names the source
+     * and the position too.
      */
     fun articleRow(
         context: Context,
@@ -342,14 +398,13 @@ object Screens {
         callbacks: ScreenCallbacks,
         translation: TranslationUiState = TranslationUiState.HIDDEN,
         thumbnails: ThumbnailUiState = ThumbnailUiState.NONE,
+        summary: SummaryUiState = SummaryUiState.NONE,
     ): FrameLayout {
+        val read = library.isRead(article)
         val frame = FrameLayout(context).apply {
             tag = "article-${article.id}"
             isClickable = true
             setOnClickListener { callbacks.onArticleClick(article) }
-            contentDescription = article.headline
-            // Read items quietly fade (SPEC: no badges, no counts).
-            alpha = if (library.isRead(article)) 0.5f else 1.0f
         }
         frame.addView(
             Ui.sourceBar(context, article.sourceName),
@@ -374,11 +429,12 @@ object Screens {
         // Translation layer (v0.6): in Japanese mode an RSS article shows
         // its cached machine translation; a missing one is requested (the
         // activity translates at most once per article, then caches). A
-        // failed one keeps the original, quietly marked "原文".
+        // failed one keeps the original, marked "原文", and offers a retry
+        // once the translation model is ready (v0.15).
         val translated = translation.displayFor(article)
         if (translation.showJapanese && article.isRss && translated == null) {
             if (article.id in translation.failedIds) {
-                val orig = Ui.text(context, "原文", 11f, Ui.MUTED)
+                val orig = Ui.text(context, "原文", 12f, Ui.MUTED)
                 orig.tag = "translation-failed-${article.id}"
                 meta.addView(
                     orig,
@@ -386,24 +442,39 @@ object Screens {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).apply { leftMargin = Ui.dp(context, 8) },
                 )
+                if (translation.modelState == ModelState.READY) {
+                    val retry = Ui.text(context, "もう一度", 12f, Ui.CYAN, bold = true)
+                    retry.tag = "translation-retry-${article.id}"
+                    retry.contentDescription = "翻訳をもう一度試す"
+                    retry.isClickable = true
+                    retry.setOnClickListener { callbacks.onRetryTranslation(article) }
+                    meta.addView(
+                        Ui.touchTarget(context, retry),
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { leftMargin = Ui.dp(context, 4) },
+                    )
+                }
             } else if (translation.modelState == ModelState.READY) {
                 callbacks.onNeedsTranslation(article)
             }
         }
         col.addView(meta)
+        val headline = translated?.headlineJa?.takeIf { it.isNotBlank() } ?: article.headline
         val title = Ui.text(
             context,
-            translated?.headlineJa?.takeIf { it.isNotBlank() } ?: article.headline,
-            15f, Ui.INK, bold = true,
+            headline,
+            15f, if (read) Ui.MUTED else Ui.INK, bold = true,
         )
         title.setPadding(0, Ui.dp(context, 6), 0, 0)
         col.addView(title)
         if (article.isRss) {
-            // Live RSS: the feed's own excerpt, verbatim (or its machine
-            // translation in Japanese mode). NOT a summary — no 3-line
-            // labels are shown for RSS items.
+            // Live RSS: a cached on-device summary's 「なぜ大事」 line stands
+            // in for the excerpt (v0.15); otherwise the feed's own excerpt,
+            // verbatim (or its machine translation in Japanese mode).
+            val listLine = summary.displayFor(article)?.let { summaryListLine(context, it) }
             col.addView(
-                excerptBlock(
+                listLine ?: excerptBlock(
                     context, article, compact = true,
                     displayText = translated?.descriptionJa?.takeIf { it.isNotBlank() },
                 ),
@@ -450,7 +521,37 @@ object Screens {
                 ).apply { leftMargin = Ui.dp(context, 12) },
             )
         }
+        frame.contentDescription = listDescription(headline, article)
         return frame
+    }
+
+    /** TalkBack label for a row: headline, source, and position (v0.15). */
+    private fun listDescription(headline: String, article: Article): String =
+        "$headline、出典：${article.sourceName}、${article.order}件目"
+
+    /**
+     * v0.15: the list's one-line 「なぜ大事」 from a cached on-device summary
+     * (Japanese, as the sheet shows it). Only this row changes; the feed
+     * excerpt stays one tap away in the sheet. Null when the summary has
+     * no usable line.
+     */
+    private fun summaryListLine(context: Context, summary: Summary): LinearLayout? {
+        val (label, body) = when {
+            summary.whyItMatters.isNotBlank() -> "なぜ大事" to summary.whyItMatters
+            summary.happened.isNotBlank() -> "起きたこと" to summary.happened
+            else -> return null
+        }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, Ui.dp(context, 4), 0, 0)
+            tag = "list-summary"
+            addView(Ui.text(context, label, 13f, Ui.MUTED, bold = true))
+            val bodyView = Ui.text(context, body, 13f, Ui.INK)
+            bodyView.maxLines = 2
+            bodyView.ellipsize = android.text.TextUtils.TruncateAt.END
+            bodyView.setPadding(Ui.dp(context, 6), 0, 0, 0)
+            addView(bodyView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
     }
 
     /**
@@ -500,15 +601,18 @@ object Screens {
     }
 
     /**
-     * The on-device summary block (v0.11, trial) — sheet only.
+     * The on-device summary block — sheet only. Originally the v0.11
+     * trial block; v0.15 (UX review) changes:
+     * - A failed attempt keeps its category visible even while the
+     *   status check is CHECK_FAILED (the box is shown whenever there is
+     *   a summary, a failure or an ongoing generation).
+     * - A failure offers 「もう一度試す」 (retry) and keeps the raw
+     *   diagnostic behind a collapsed 「診断を表示」 toggle.
+     * - A long generation says so after [MlKitSummarizer]'s slow hint.
      *
-     * When the model is AVAILABLE the block is a framed box with the
-     * honest header 「端末内AIの要約（試行）」 and the generated lines
-     * (only the lines that exist — a missing line is never padded).
-     * In every other state the block collapses to ONE quiet status
-     * line (plus the download button when a download is the way
-     * forward), so an unsupported device keeps the pre-v0.11 sheet
-     * plus that single line, exactly as the trial's rules promise.
+     * AVAILABLE shows the framed box with the lines that exist (a missing
+     * line is never padded). Every other state collapses to one quiet
+     * status line plus its button, see [summaryStatusRow].
      */
     fun summaryBlock(
         context: Context,
@@ -517,47 +621,13 @@ object Screens {
         callbacks: ScreenCallbacks,
     ): View {
         val summary = state.displayFor(article)
-        if (state.modelState != SummaryModelState.AVAILABLE) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                tag = "summary-block"
-            }
-            val (message, buttonLabel) = when (state.modelState) {
-                SummaryModelState.CHECKING -> "端末内AIを確認中…" to null
-                // v0.13 probe state: the check failed, but generation
-                // is still tried for an opened article — the line
-                // stays quiet either way.
-                SummaryModelState.CHECK_FAILED -> "端末内AIを確認できませんでした" to null
-                SummaryModelState.DOWNLOADING -> "端末内AIのモデルを取得中…" to null
-                SummaryModelState.UNAVAILABLE -> "この端末では端末内AIは未対応です" to null
-                SummaryModelState.DOWNLOADABLE ->
-                    "端末内AIの要約にはモデルの取得が必要です" to "取得する"
-                SummaryModelState.FAILED ->
-                    "端末内AIのモデルを取得できませんでした" to "もう一度"
-                SummaryModelState.AVAILABLE -> "" to null // unreachable
-            }
-            val label = Ui.text(context, message, 12f, Ui.MUTED)
-            label.tag = "summary-status"
-            row.addView(
-                label,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            if (buttonLabel != null) {
-                val btn = Ui.text(context, buttonLabel, 13f, Ui.CYAN, bold = true)
-                btn.background = Ui.box(context, Ui.PANEL, Ui.CYAN)
-                btn.setPadding(
-                    Ui.dp(context, 10), Ui.dp(context, 6),
-                    Ui.dp(context, 10), Ui.dp(context, 6),
-                )
-                btn.tag = "summary-download"
-                btn.contentDescription = "端末内AIのモデルを取得する"
-                btn.isClickable = true
-                btn.setOnClickListener { callbacks.onDownloadSummaryModel() }
-                row.addView(btn)
-            }
-            return row
-        }
+        val failed = article.id in state.failedIds
+        val generating = article.id in state.generatingIds
+        val showBox = state.modelState == SummaryModelState.AVAILABLE ||
+            (state.modelState == SummaryModelState.CHECK_FAILED &&
+                (summary != null || failed || generating))
+        if (!showBox) return summaryStatusRow(context, state, callbacks)
+
         val box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = Ui.box(context, Ui.BG, Ui.CYAN)
@@ -567,9 +637,16 @@ object Screens {
             )
             tag = "summary-block"
         }
-        val header = Ui.text(context, "端末内AIの要約（試行）", 12f, Ui.CYAN, bold = true)
+        val header = Ui.text(context, "端末内AIの要約（お試し）", 12f, Ui.CYAN, bold = true)
         header.tag = "summary-label"
         box.addView(header)
+        if (state.modelState == SummaryModelState.CHECK_FAILED && summary == null) {
+            // The probe is the only route left: say so plainly.
+            val check = Ui.text(context, "要約用AIの状態を確認できませんでした", 12f, Ui.MUTED)
+            check.tag = "summary-check-note"
+            check.setPadding(0, Ui.dp(context, 4), 0, 0)
+            box.addView(check)
+        }
         when {
             summary != null -> {
                 val lines = LinearLayout(context).apply {
@@ -592,12 +669,9 @@ object Screens {
                 }
                 box.addView(lines)
             }
-            article.id in state.failedIds -> {
-                // v0.12: the quiet failure note names its category so
-                // a reader (and a bug report) can tell a missing model
-                // from a generation error from unusable output. The
-                // category wording is fixed app text — never the raw
-                // exception.
+            failed -> {
+                // The category is the message; the raw detail is never
+                // the headline (v0.12/v0.13 rule, kept).
                 val message = when (state.failureReasons[article.id]) {
                     SummaryFailure.MODEL_NOT_READY ->
                         "要約を作れませんでした（モデル未取得）"
@@ -610,27 +684,119 @@ object Screens {
                 note.tag = "summary-status"
                 note.setPadding(0, Ui.dp(context, 4), 0, 0)
                 box.addView(note)
-                // v0.13 diagnostics: the preserved raw detail rides
-                // along as ONE small muted line under the category —
-                // readable for a bug report, never the headline.
+                // v0.15: a failed summary can be tried again from here
+                // (it used to stay failed until the app was restarted).
+                val retry = Ui.text(context, "もう一度試す", 13f, Ui.CYAN, bold = true)
+                retry.background = Ui.box(context, Ui.PANEL, Ui.CYAN)
+                retry.setPadding(
+                    Ui.dp(context, 10), Ui.dp(context, 6),
+                    Ui.dp(context, 10), Ui.dp(context, 6),
+                )
+                retry.tag = "summary-retry"
+                retry.contentDescription = "要約をもう一度作る"
+                retry.isClickable = true
+                retry.setOnClickListener { callbacks.onRetrySummary(article) }
+                val retryRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, Ui.dp(context, 2), 0, 0)
+                }
+                retryRow.addView(Ui.touchTarget(context, retry))
+                box.addView(retryRow)
+                // v0.13 diagnostics, moved out of sight (v0.15): the raw
+                // detail (English exception text) sits behind a collapsed
+                // toggle. It is still kept on the device for bug reports.
                 val detail = state.failureDetails[article.id]
                 if (!detail.isNullOrBlank()) {
-                    val diag = Ui.text(context, "診断: $detail", 10f, Ui.MUTED)
+                    val diag = Ui.text(context, "診断: $detail", 12f, Ui.MUTED)
                     diag.tag = "summary-diagnostic"
                     diag.maxLines = 3
                     diag.ellipsize = android.text.TextUtils.TruncateAt.END
                     diag.setPadding(0, Ui.dp(context, 2), 0, 0)
+                    diag.visibility = View.GONE
+                    val toggle = Ui.text(context, "診断を表示", 12f, Ui.MUTED)
+                    toggle.tag = "summary-diagnostic-toggle"
+                    toggle.contentDescription = "診断を表示"
+                    toggle.isClickable = true
+                    toggle.setOnClickListener {
+                        val open = diag.visibility != View.VISIBLE
+                        diag.visibility = if (open) View.VISIBLE else View.GONE
+                        toggle.text = if (open) "診断を隠す" else "診断を表示"
+                    }
+                    val toggleRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    toggleRow.addView(Ui.touchTarget(context, toggle))
+                    box.addView(toggleRow)
                     box.addView(diag)
                 }
             }
             else -> {
-                val note = Ui.text(context, "要約を生成中…", 12f, Ui.MUTED)
+                val slow = article.id in state.slowIds
+                val note = Ui.text(
+                    context,
+                    if (slow) "要約を生成中…（少し時間がかかっています）" else "要約を生成中…",
+                    12f, Ui.MUTED,
+                )
                 note.tag = "summary-status"
                 note.setPadding(0, Ui.dp(context, 4), 0, 0)
                 box.addView(note)
             }
         }
         return box
+    }
+
+    /** One quiet status line (+ its button) for every non-trial state. */
+    private fun summaryStatusRow(
+        context: Context,
+        state: SummaryUiState,
+        callbacks: ScreenCallbacks,
+    ): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = "summary-block"
+        }
+        val downloadedMb = state.downloadedBytes / (1024L * 1024L)
+        val (message, buttonLabel) = when (state.modelState) {
+            SummaryModelState.CHECKING -> "要約用AIを確認中…" to null
+            // v0.13 probe state: the check failed, but generation is
+            // still tried for an opened article (see summaryBlock).
+            SummaryModelState.CHECK_FAILED -> "要約用AIの状態を確認できませんでした" to null
+            SummaryModelState.DOWNLOADING ->
+                (if (downloadedMb > 0) {
+                    "要約用モデルを取得中…（${downloadedMb}MB 取得済み）"
+                } else {
+                    "要約用モデルを取得中…"
+                }) to null
+            SummaryModelState.UNAVAILABLE -> "この端末では要約機能は使えません" to null
+            SummaryModelState.DOWNLOADABLE ->
+                "要約用モデルの取得が必要です（容量が大きいためWi-Fi推奨）" to "要約用モデルを取得"
+            SummaryModelState.FAILED ->
+                "要約用モデルを取得できませんでした" to "もう一度取得"
+            SummaryModelState.AVAILABLE -> "" to null // unreachable
+        }
+        val label = Ui.text(context, message, 12f, Ui.MUTED)
+        label.tag = "summary-status"
+        row.addView(
+            label,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (buttonLabel != null) {
+            val btn = Ui.text(context, buttonLabel, 13f, Ui.CYAN, bold = true)
+            btn.background = Ui.box(context, Ui.PANEL, Ui.CYAN)
+            btn.setPadding(
+                Ui.dp(context, 10), Ui.dp(context, 6),
+                Ui.dp(context, 10), Ui.dp(context, 6),
+            )
+            btn.tag = "summary-download"
+            btn.contentDescription = "要約用モデルを取得する"
+            btn.isClickable = true
+            btn.setOnClickListener { callbacks.onDownloadSummaryModel() }
+            row.addView(Ui.touchTarget(context, btn))
+        }
+        return row
     }
 
     /**
@@ -663,7 +829,7 @@ object Screens {
         when (state.modelState) {
             ModelState.READY -> {
                 if (state.showJapanese) {
-                    val note = Ui.text(context, "機械翻訳", 11f, Ui.MUTED)
+                    val note = Ui.text(context, "機械翻訳", 12f, Ui.MUTED)
                     note.tag = "machine-translation-note"
                     row.addView(note)
                 }
@@ -672,12 +838,18 @@ object Screens {
                     spacer,
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
-                row.addView(langChip(context, "日本語", state.showJapanese, "lang-ja") {
-                    callbacks.onToggleLanguage(true)
-                })
-                val orig = langChip(context, "原文", !state.showJapanese, "lang-original") {
-                    callbacks.onToggleLanguage(false)
-                }
+                row.addView(Ui.touchTarget(
+                    context,
+                    langChip(context, "日本語", state.showJapanese, "lang-ja") {
+                        callbacks.onToggleLanguage(true)
+                    },
+                ))
+                val orig = Ui.touchTarget(
+                    context,
+                    langChip(context, "原文", !state.showJapanese, "lang-original") {
+                        callbacks.onToggleLanguage(false)
+                    },
+                )
                 orig.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { leftMargin = Ui.dp(context, 6) }
@@ -699,7 +871,7 @@ object Screens {
                 )
                 val btn = Ui.text(
                     context,
-                    if (state.modelState == ModelState.FAILED) "もう一度" else "取得する",
+                    if (state.modelState == ModelState.FAILED) "翻訳モデルをもう一度取得" else "翻訳モデルを取得",
                     13f, Ui.CYAN, bold = true,
                 )
                 btn.background = Ui.box(context, Ui.PANEL, Ui.CYAN)
@@ -708,7 +880,7 @@ object Screens {
                 btn.contentDescription = "翻訳モデルを取得する"
                 btn.isClickable = true
                 btn.setOnClickListener { callbacks.onDownloadTranslationModel() }
-                row.addView(btn)
+                row.addView(Ui.touchTarget(context, btn))
             }
         }
         return row
@@ -745,6 +917,7 @@ object Screens {
         callbacks: ScreenCallbacks,
         translation: TranslationUiState = TranslationUiState.HIDDEN,
         thumbnails: ThumbnailUiState = ThumbnailUiState.NONE,
+        summary: SummaryUiState = SummaryUiState.NONE,
     ): ScrollView {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -815,6 +988,16 @@ object Screens {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = Ui.dp(context, 10); bottomMargin = Ui.dp(context, 10) }
         col.addView(banner, bannerParams)
+        // v0.15: say once where the 「なぜ大事」 line comes from, when the
+        // on-device summary may be available on this device.
+        if (library.isLive() && summary.modelState in SUMMARY_HINT_STATES) {
+            val hint = Ui.text(context, SUMMARY_HINT, 12f, Ui.MUTED)
+            hint.tag = "summary-hint"
+            val hintParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = Ui.dp(context, 10) }
+            col.addView(hint, hintParams)
+        }
 
         // Translation strip (v0.6): live RSS mode only. Before the model
         // is ready this is the preparation prompt and articles stay in
@@ -831,7 +1014,10 @@ object Screens {
         // in live mode the chips filter by source instead (honest switch).
         val chipRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         (listOf(Regions.ALL) + library.filterOptions()).forEach { option ->
-            val chip = Ui.chip(context, option, option == filter) { callbacks.onFilterChange(option) }
+            val chip = Ui.touchTarget(
+                context,
+                Ui.chip(context, option, option == filter) { callbacks.onFilterChange(option) },
+            )
             val p = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { rightMargin = Ui.dp(context, 8) }
@@ -857,7 +1043,7 @@ object Screens {
         // Audit v2: items are grouped by their source bar + the rows' own
         // vertical padding; no divider lines between articles any more.
         items.forEach { article ->
-            col.addView(articleRow(context, library, article, callbacks, translation, thumbnails))
+            col.addView(articleRow(context, library, article, callbacks, translation, thumbnails, summary))
         }
 
         if (filter == Regions.ALL) {
@@ -914,6 +1100,7 @@ object Screens {
         callbacks: ScreenCallbacks,
         translation: TranslationUiState = TranslationUiState.HIDDEN,
         thumbnails: ThumbnailUiState = ThumbnailUiState.NONE,
+        summary: SummaryUiState = SummaryUiState.NONE,
     ): ScrollView {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -949,12 +1136,12 @@ object Screens {
                 val dateNote = Ui.text(context, "${Ui.dateLabel(entry.savedDate)}に保存", 12f, Ui.MUTED)
                 val wrap = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
                 wrap.addView(dateNote)
-                wrap.addView(articleRow(context, library, article, callbacks, translation, thumbnails))
+                wrap.addView(articleRow(context, library, article, callbacks, translation, thumbnails, summary))
                 col.addView(wrap)
             }
         }
 
-        col.addView(sectionTitle(context, "過去の10件"))
+        col.addView(sectionTitle(context, "過去の日の10件"))
         library.pastDays().forEach { day ->
             col.addView(pastDay(context, library, day, callbacks))
         }
@@ -1002,8 +1189,7 @@ object Screens {
             tag = "article-${article.id}"
             isClickable = true
             setOnClickListener { callbacks.onArticleClick(article) }
-            contentDescription = article.headline
-            alpha = if (library.isRead(article)) 0.5f else 1.0f
+            contentDescription = listDescription(article.headline, article)
         }
         frame.addView(
             Ui.sourceBar(context, article.sourceName),
@@ -1013,7 +1199,10 @@ object Screens {
             orientation = LinearLayout.VERTICAL
             setPadding(0, Ui.dp(context, 6), 0, Ui.dp(context, 6))
         }
-        col.addView(Ui.text(context, article.headline, 14f, Ui.INK, bold = true))
+        val read = library.isRead(article)
+        col.addView(
+            Ui.text(context, article.headline, 14f, if (read) Ui.MUTED else Ui.INK, bold = true),
+        )
         val badge = Ui.sourceBadge(context, article.sourceName)
         val badgeParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,

@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
@@ -102,11 +103,11 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
 
         // Noise audit v1 (T4/T5): short honest labels only — the mode name
         // carries the information; the long explanations repeated it.
-        const val NOTE_LOADING = "実配信（RSS）を取得中…"
+        const val NOTE_LOADING = "ニュースサイトから取得中…"
         // v0.11: the sheet now offers a trial on-device summary, so the
         // old "・要約なし" suffix would be a lie on supported devices;
         // the banner describes the feed only, the summary labels itself.
-        const val NOTE_LIVE = "実配信（RSS）"
+        const val NOTE_LIVE = "ニュースサイトから取得"
         const val NOTE_CACHED = "前回取得分を表示中"
         const val NOTE_CACHED_AFTER_FAILURE = "取得できませんでした・前回分を表示中"
 
@@ -136,6 +137,16 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
          * (see SummaryPrompts.excerptBudget).
          */
         private const val MAX_PARSE_ROUNDS = 2
+
+        /**
+         * After this long a summary that is still generating says so on
+         * the sheet (v0.15, UX review 4). The generation has no timeout
+         * API, so nothing is cancelled — the wait is only made visible.
+         */
+        private const val SLOW_HINT_DELAY_MS = 12_000L
+
+        /** Bytes per megabyte, for the download progress line. */
+        private const val BYTES_PER_MB = 1024L * 1024L
     }
 
     private lateinit var library: NewsLibrary
@@ -145,6 +156,9 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
     private var sheetOverlay: FrameLayout? = null
     private var tabBar: LinearLayout? = null
     private var sheetPanel: LinearLayout? = null
+
+    /** The sheet's scroll container (v0.15): long content scrolls. */
+    private var sheetScroll: ScrollView? = null
 
     /** Last navigation-bar bottom inset seen (px); 0 until insets arrive. */
     private var navBarInsetBottom: Int = 0
@@ -200,6 +214,12 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
     private val summaryInFlight = mutableSetOf<String>()
     private val summaryFailed = mutableSetOf<String>()
     private val summaryFailureReasons = mutableMapOf<String, SummaryFailure>()
+
+    /** Generations past [SLOW_HINT_DELAY_MS] (v0.15); sheet wording only. */
+    private val summarySlow = mutableSetOf<String>()
+
+    /** Bytes of the summary model downloaded so far (v0.15 progress line). */
+    private var summaryDownloadedBytes = 0L
     private val pendingSummaries = ArrayDeque<Article>()
     private var buildingSheet = false
     private var drainingSummaries = false
@@ -379,6 +399,8 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         } else {
             emptyMap()
         },
+        slowIds = summarySlow.toSet(),
+        downloadedBytes = summaryDownloadedBytes,
     )
 
     override fun onDownloadSummaryModel() {
@@ -388,10 +410,14 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
             return
         }
         summaryModelState = SummaryModelState.DOWNLOADING
+        summaryDownloadedBytes = 0L
+        summarizer.setDownloadProgressListener { bytes -> onSummaryDownloadProgress(bytes) }
         sheetArticle?.let { showSheet(it) }
         summarizer.downloadModel { ok ->
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                summarizer.setDownloadProgressListener(null)
+                summaryDownloadedBytes = 0L
                 summaryModelState = if (ok) {
                     SummaryModelState.AVAILABLE
                 } else {
@@ -402,6 +428,52 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
                 sheetArticle?.let { showSheet(it) }
             }
         }
+    }
+
+    /**
+     * Download progress (v0.15): the sheet's progress line updates when
+     * the shown megabyte count changes, not on every chunk, so the sheet
+     * is rebuilt about once per megabyte.
+     */
+    private fun onSummaryDownloadProgress(bytes: Long) {
+        val shownBefore = summaryDownloadedBytes / BYTES_PER_MB
+        summaryDownloadedBytes = bytes
+        if (bytes / BYTES_PER_MB != shownBefore) {
+            sheetArticle?.let { showSheet(it) }
+        }
+    }
+
+    /**
+     * Another try at a failed summary (v0.15, UX review 1): the failure
+     * is cleared and the article is queued again. Until now a failed
+     * article stayed failed for the whole app session.
+     */
+    override fun onRetrySummary(article: Article) {
+        if (!article.isRss) return
+        if (article.id in summaryInFlight) return
+        if (summaryModelState != SummaryModelState.AVAILABLE &&
+            summaryModelState != SummaryModelState.CHECK_FAILED
+        ) {
+            return
+        }
+        summaryFailed.remove(article.id)
+        summaryFailureReasons.remove(article.id)
+        onNeedsSummary(article)
+        sheetArticle?.takeIf { it.id == article.id }?.let { showSheet(it) }
+    }
+
+    /**
+     * Another try at a failed translation (v0.15, UX review 12): the
+     * article goes back into the queue instead of staying in its
+     * original text for the whole app session.
+     */
+    override fun onRetryTranslation(article: Article) {
+        if (modelState != ModelState.READY) return
+        if (article.id in translationInFlight) return
+        translationFailed.remove(article.id)
+        onNeedsTranslation(article)
+        render()
+        sheetArticle?.takeIf { it.id == article.id }?.let { showSheet(it) }
     }
 
     override fun onNeedsSummary(article: Article) {
@@ -442,6 +514,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
                 val id = article.id
                 if (summaryCache.get(id) != null) continue
                 if (!summaryInFlight.add(id)) continue
+                scheduleSlowHint(article)
                 attemptSummary(article, generationRetries = 0, parseRound = 0)
             }
         } finally {
@@ -505,6 +578,23 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         }
     }
 
+    /**
+     * Makes a long generation visible (v0.15): after the delay, an article
+     * still in flight is marked slow and an open sheet is rebuilt with
+     * the 「時間がかかっています」 wording. Nothing is cancelled.
+     */
+    private fun scheduleSlowHint(article: Article) {
+        mainHandler.postDelayed(
+            {
+                if (isFinishing || isDestroyed) return@postDelayed
+                if (article.id !in summaryInFlight) return@postDelayed
+                summarySlow += article.id
+                sheetArticle?.takeIf { it.id == article.id }?.let { showSheet(it) }
+            },
+            SLOW_HINT_DELAY_MS,
+        )
+    }
+
     /** Route a failed attempt into its retry lane, or finish it. */
     private fun handleSummaryFailure(
         article: Article,
@@ -550,6 +640,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
      */
     private fun failSummary(article: Article, reason: SummaryFailure, detail: String?) {
         summaryInFlight.remove(article.id)
+        summarySlow.remove(article.id)
         summaryFailed += article.id
         summaryFailureReasons[article.id] = reason
         summaryDiagnostics.record(article.id, reason, detail)
@@ -603,6 +694,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
     /** Cache the finished (Japanese) summary and refresh an open sheet. */
     private fun finishSummary(article: Article, summary: Summary) {
         summaryInFlight.remove(article.id)
+        summarySlow.remove(article.id)
         summaryFailureReasons.remove(article.id)
         summaryCache.put(article.id, summary)
         sheetArticle?.takeIf { it.id == article.id }?.let { showSheet(it) }
@@ -752,10 +844,11 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         content.removeAllViews()
         val translation = translationUiState()
         val thumbnails = thumbnailUiState()
+        val summary = summaryUiState()
         val view = if (tab == 0) {
-            Screens.today(this, library, filter, bannerNote(), this, translation, thumbnails)
+            Screens.today(this, library, filter, bannerNote(), this, translation, thumbnails, summary)
         } else {
-            Screens.saved(this, library, this, translation, thumbnails)
+            Screens.saved(this, library, this, translation, thumbnails, summary)
         }
         content.addView(
             view,
@@ -802,8 +895,19 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         showSheet(article)
     }
 
-    /** Detail as a bottom sheet overlay; closing returns to the list position. */
+    /**
+     * Detail as a bottom sheet overlay; closing returns to the list position.
+     * Rebuilding the same article's sheet (a summary or download finished)
+     * keeps its scroll position (v0.15), and a fresh open is announced to
+     * screen readers.
+     */
     private fun showSheet(article: Article) {
+        val wasOpen = sheetOverlay != null
+        val keepScrollY = if (wasOpen && sheetArticle?.id == article.id) {
+            sheetScroll?.scrollY ?: 0
+        } else {
+            0
+        }
         buildingSheet = true
         closeSheet()
         sheetArticle = article
@@ -831,6 +935,19 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
             setOnClickListener { /* swallow taps so the scrim doesn't close */ }
         }
         sheetPanel = panel
+        // v0.15 close control: a 48dp text target at the top right — the
+        // scrim and the back action still close the sheet as before.
+        val closeLabel = Ui.text(this, "閉じる", 14f, Ui.MUTED, bold = true)
+        closeLabel.tag = "sheet-close"
+        closeLabel.contentDescription = "記事を閉じる"
+        closeLabel.isClickable = true
+        closeLabel.setOnClickListener { closeSheet() }
+        val closeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        closeRow.addView(Ui.touchTarget(this, closeLabel))
+        panel.addView(closeRow)
         // Noise audit v1 (S1): no stage/number label in the sheet — the
         // list row already showed it; the sheet adds no new information
         // by repeating.
@@ -904,7 +1021,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         }
         metaRow.addView(Ui.sourceBadge(this, article.sourceName))
         if (translated != null) {
-            val mt = Ui.text(this, "機械翻訳", 11f, Ui.MUTED)
+            val mt = Ui.text(this, "機械翻訳", 12f, Ui.MUTED)
             mt.tag = "machine-translation-label"
             mt.setPadding(Ui.dp(this, 8), 0, 0, 0)
             metaRow.addView(mt)
@@ -966,12 +1083,22 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         // Noise audit v1 (S7): no "閉じる" button — closing is already
         // covered by tapping the scrim and by the system back action.
 
+        // v0.15: the panel scrolls inside a ScrollView. Its wrap height is
+        // capped by the screen, so a long article (or a large font size)
+        // reaches the last button (保存する) instead of running off-screen.
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            // Taps on the panel's margin area must not close the sheet.
+            setOnClickListener { /* swallow taps so the scrim doesn't close */ }
+            addView(panel)
+        }
+        sheetScroll = scroll
         val panelParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM,
         )
-        overlay.addView(panel, panelParams)
+        overlay.addView(scroll, panelParams)
         root.addView(
             overlay,
             FrameLayout.LayoutParams(
@@ -981,6 +1108,13 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         )
         sheetOverlay = overlay
         buildingSheet = false
+        if (keepScrollY > 0) {
+            scroll.post { scroll.scrollTo(0, keepScrollY) }
+        } else if (!wasOpen) {
+            // Screen readers hear that the sheet opened (v0.15): focus does
+            // not move on its own when a plain overlay appears.
+            overlay.announceForAccessibility("記事の詳細を開きました。${article.headline}")
+        }
         // Requests queued while the sheet was being built start now, so
         // a synchronous (fake) summarizer cannot re-enter showSheet
         // mid-build.
@@ -1023,6 +1157,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         sheetOverlay?.let { root.removeView(it) }
         sheetOverlay = null
         sheetPanel = null
+        sheetScroll = null
         sheetArticle = null
     }
 

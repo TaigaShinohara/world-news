@@ -200,6 +200,13 @@ interface Summarizer {
     fun downloadModel(onDone: (Boolean) -> Unit)
 
     /**
+     * Receives the bytes downloaded so far while [downloadModel] runs,
+     * for the sheet's progress line only (UI; never affects the state).
+     * Implementations that cannot report progress ignore it.
+     */
+    fun setDownloadProgressListener(listener: ((Long) -> Unit)?) {}
+
+    /**
      * Generate the 3-line summary for one headline + excerpt pair
      * (the ORIGINAL English text — see the pipeline note above).
      * The outcome distinguishes success from the failure category;
@@ -648,6 +655,13 @@ class MlKitSummarizer(context: Context) : Summarizer {
     @Volatile
     private var state: SummaryModelState = SummaryModelState.CHECKING
 
+    @Volatile
+    private var progressListener: ((Long) -> Unit)? = null
+
+    override fun setDownloadProgressListener(listener: ((Long) -> Unit)?) {
+        progressListener = listener
+    }
+
     private fun model(): GenerativeModel {
         model?.let { return it }
         return Generation.getClient().also { model = it }
@@ -685,7 +699,12 @@ class MlKitSummarizer(context: Context) : Summarizer {
                     when (status) {
                         is DownloadStatus.DownloadCompleted -> terminal = true
                         is DownloadStatus.DownloadFailed -> terminal = false
-                        else -> Unit // Started / Progress: keep waiting.
+                        is DownloadStatus.DownloadProgress -> {
+                            // Progress is shown on the sheet only (v0.15).
+                            val bytes = status.totalBytesDownloaded
+                            post { progressListener?.invoke(bytes) }
+                        }
+                        else -> Unit // Started: keep waiting.
                     }
                 }
             } catch (_: Exception) {
