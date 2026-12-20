@@ -871,11 +871,11 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         for (i in 0..1) {
             val selected = i == tab
             val pill = root.findViewWithTag<FrameLayout>("tab-pill-$i") ?: continue
-            pill.background = if (selected) Ui.box(this, Ui.PINK) else null
+            pill.background = if (selected) Ui.box(this, Ui.CYAN) else null
             val icon = root.findViewWithTag<com.taigashinohara.worldnews.ui.PixelView>("tab-icon-$i")
-            icon?.inkColor = if (selected) Color.WHITE else Ui.MUTED
+            icon?.inkColor = if (selected) Ui.BG else Ui.MUTED
             val label = root.findViewWithTag<TextView>("tab-label-$i") ?: continue
-            label.setTextColor(if (selected) Ui.INK else Ui.MUTED)
+            label.setTextColor(if (selected) Ui.CYAN else Ui.MUTED)
             label.setTypeface(label.typeface, if (selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
     }
@@ -957,22 +957,18 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         // machine translation, not the 3-line summary.
         val translated = translationUiState().displayFor(article)
         if (article.isRss && translated == null) onNeedsTranslation(article)
-        // v0.7: three small pixel stars decorate the sheet's top edge
-        // (pink / cyan / pink). Decoration only — nothing to read.
         val starRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             setPadding(0, 0, 0, Ui.dp(this@MainActivity, 8))
         }
-        listOf(Ui.PINK, Ui.CYAN, Ui.PINK).forEach { color ->
-            val star = com.taigashinohara.worldnews.ui.PixelView(
-                this, com.taigashinohara.worldnews.ui.PixelArts.STAR,
-            ).apply { recolor = mapOf('S' to color) }
+        val art = com.taigashinohara.worldnews.ui.PixelArts
+        for (symbol in listOf(art.STAR, art.CAT, art.STAR)) {
+            val size = Ui.dp(this, if (symbol == art.CAT) 32 else 12)
             starRow.addView(
-                star,
-                LinearLayout.LayoutParams(Ui.dp(this, 11), Ui.dp(this, 11)).apply {
-                    leftMargin = Ui.dp(this@MainActivity, 4)
-                    rightMargin = Ui.dp(this@MainActivity, 4)
+                com.taigashinohara.worldnews.ui.PixelView(this, symbol),
+                LinearLayout.LayoutParams(size, size).apply {
+                    marginStart = Ui.dp(this@MainActivity, 5)
+                    marginEnd = marginStart
                 },
             )
         }

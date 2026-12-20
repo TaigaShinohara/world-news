@@ -1,6 +1,10 @@
 package com.taigashinohara.worldnews
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
+import com.taigashinohara.worldnews.ui.Rooftop
+import com.taigashinohara.worldnews.ui.RooftopView
 import android.view.ViewGroup
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,6 +38,8 @@ compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.02f),
 )
 
 private fun shot(activity: MainActivity, name: String) {
+// Keep golden comparisons independent of the local calendar.
+activity.window.decorView.findViewWithTag<RooftopView>("rooftop")?.show(Rooftop.TOKYO)
 activity.window.decorView.captureRoboImage(
 File("src/test/screenshots/$name.png"),
 shotOptions,
@@ -152,6 +158,26 @@ if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
 walk(activity.window.decorView)
 shadowOf(Looper.getMainLooper()).idle()
 return clicked
+}
+
+@Test
+fun rooftopDrawsFourDistinctCitiesWithinTheHeader() {
+    val activity = launch()
+    val view = activity.window.decorView.findViewWithTag<RooftopView>("rooftop")
+    assertTrue(view.width > 0 && view.height > 0)
+    assertTrue(view.height <= activity.window.decorView.height / 3 + 1)
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val pixels = IntArray(view.width * view.height)
+    val scenes = Rooftop.entries.map { scene ->
+        view.show(scene)
+        assertTrue(view.contentDescription.contains(scene.city))
+        view.draw(canvas)
+        bitmap.getPixels(pixels, 0, view.width, 0, 0, view.width, view.height)
+        assertTrue(pixels.toSet().size > 10)
+        pixels.contentHashCode()
+    }
+    assertEquals(4, scenes.distinct().size)
 }
 
 @Test
