@@ -320,6 +320,30 @@ assertTrue("translated headline back", texts.any { it.contains("訳文：Fixture
 }
 
 @Test
+@Config(qualifiers = "w320dp-h640dp")
+fun narrowFeedKeepsControlsReachable() {
+MainActivity.feedFetcherOverride = liveFixtureFetcher
+val activity = launch()
+shot(activity, "today_narrow")
+val root = activity.window.decorView
+val headline = root.findViewWithTag<TextView>("article-headline")
+val titlePos = IntArray(2)
+val tabsPos = IntArray(2)
+headline.getLocationOnScreen(titlePos)
+root.findViewWithTag<View>("tabbar").getLocationOnScreen(tabsPos)
+assertTrue("first headline above tabs", titlePos[1] + headline.height <= tabsPos[1])
+for (tag in listOf("refresh-button", "lang-ja", "lang-original", "chip-すべて")) {
+    val target = root.findViewWithTag<View>(tag).parent as View
+    val min = com.taigashinohara.worldnews.ui.Ui.dp(activity, 48)
+    assertTrue(tag, target.height >= min && target.width >= min)
+    val pos = IntArray(2)
+    target.getLocationOnScreen(pos)
+    assertTrue(tag, pos[0] >= 0 && pos[0] + target.width <= root.width)
+    assertEquals(tag == "lang-ja" || tag == "chip-すべて", target.isSelected)
+}
+}
+
+@Test
 fun modelNotDownloadedShowsPrepPromptThenDownloadEnablesJapanese() {
 MainActivity.feedFetcherOverride = liveFixtureFetcher
 val fake = FakeTranslator(state = com.taigashinohara.worldnews.data.ModelState.NOT_DOWNLOADED)
@@ -333,6 +357,7 @@ assertTrue("original headline shown", texts.any { it.contains("Fixture AJ two") 
 assertTrue("no translation before model", texts.none { it.contains("訳文：") })
 assertTrue("download button exists",
 activity.window.decorView.findViewWithTag<View>("translate-download") != null)
+shot(activity, "translation_setup")
 // Download: state flips to ready and translations appear.
 assertTrue(clickTagged(activity, "translate-download"))
 awaitTranslationsSettled(activity)

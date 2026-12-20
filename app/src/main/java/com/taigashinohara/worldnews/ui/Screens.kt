@@ -63,6 +63,18 @@ object Ui {
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
 
+    const val TARGET_DP = 48
+    const val HEADLINE_SP = 16f
+    const val DETAIL_SP = 18f
+
+    fun narrow(context: Context): Boolean = with(context.resources.configuration) {
+        screenWidthDp / fontScale < 360
+    }
+
+    fun heading(view: View) {
+        androidx.core.view.ViewCompat.setAccessibilityHeading(view, true)
+    }
+
     val BG = Color.rgb(15, 15, 40)
     val PANEL = Color.rgb(29, 29, 65)
     val INK = Color.rgb(251, 248, 255)
@@ -136,13 +148,15 @@ object Ui {
      * wrapper alone is read by TalkBack (the control is hidden from it).
      */
     fun touchTarget(context: Context, control: View): FrameLayout {
+        control.isFocusable = false
         control.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         return FrameLayout(context).apply {
-            minimumHeight = dp(context, 48)
-            minimumWidth = dp(context, 48)
+            minimumHeight = dp(context, TARGET_DP)
+            minimumWidth = dp(context, TARGET_DP)
             isClickable = true
             isFocusable = true
             contentDescription = control.contentDescription
+            isSelected = control.isSelected
             addView(
                 control,
                 FrameLayout.LayoutParams(
@@ -209,27 +223,28 @@ object Ui {
         return v
     }
 
-    fun chip(context: Context, label: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
-        // Noise audit v2: one typeface/weight for every chip (selection is
-        // frame + ink colour, not a different font), plus a source-colour
-        // dot so the filter reads as shape before it reads as text.
+    fun chip(
+        context: Context, label: String, selected: Boolean,
+        languageTag: String? = null, onClick: () -> Unit,
+    ): LinearLayout {
+        // Selection fills the frame. Only real source filters need a colour key.
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = if (selected) box(context, PANEL, PINK) else box(context, Color.TRANSPARENT, LINE)
+            isSelected = selected
+            background = if (selected) box(context, PINK) else box(context, PANEL, LINE)
             setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6))
-            tag = "chip-$label"
+            tag = languageTag ?: "chip-$label"
             contentDescription = label
             isClickable = true
             setOnClickListener { onClick() }
         }
-        val dot = View(context).apply {
-            // v0.7: the chip's dot is a square pixel, not a circle.
-            setBackgroundColor(if (label == Regions.ALL) MUTED else sourceColor(label))
+        val labelView = text(context, label, 13f, if (selected) BG else INK)
+        if (languageTag == null && sourceColor(label) != MUTED) {
+            val dot = View(context).apply { setBackgroundColor(if (selected) BG else sourceColor(label)) }
+            row.addView(dot, LinearLayout.LayoutParams(dp(context, 8), dp(context, 8)))
+            labelView.setPadding(dp(context, 6), 0, 0, 0)
         }
-        row.addView(dot, LinearLayout.LayoutParams(dp(context, 8), dp(context, 8)))
-        val labelView = text(context, label, 13f, if (selected) INK else MUTED)
-        labelView.setPadding(dp(context, 6), 0, 0, 0)
         row.addView(labelView)
         return row
     }
@@ -364,7 +379,7 @@ object Screens {
     )
 
     /** One-line hint under the banner (v0.15, UX review item 3). */
-    const val SUMMARY_HINT = "記事を開くと、端末内AIで「なぜ大事」を作ります"
+    const val SUMMARY_HINT = "記事を開くと端末内AIが「なぜ大事」を要約"
 
     /**
      * One article as a shape-grouped block (noise audit v2): a source-
@@ -403,7 +418,7 @@ object Screens {
             setPadding(0, Ui.dp(context, 10), 0, Ui.dp(context, 10))
         }
         val meta = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (Ui.narrow(context) && article.id in translation.failedIds) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         meta.addView(Ui.numberBadge(context, article.order))
@@ -452,9 +467,10 @@ object Screens {
         val title = Ui.text(
             context,
             headline,
-            15f, if (read) Ui.MUTED else Ui.INK, bold = true,
+            Ui.HEADLINE_SP, if (read) Ui.MUTED else Ui.INK, bold = true,
         )
         title.setPadding(0, Ui.dp(context, 6), 0, 0)
+        title.tag = "article-headline"
         col.addView(title)
         if (article.isRss) {
             // Live RSS: a cached on-device summary's 「なぜ大事」 line stands
@@ -475,8 +491,10 @@ object Screens {
             // or pixel placeholder — the slot size never changes, so
             // the row height stays stable). Sample rows keep the
             // pre-v0.8 layout untouched: they have no feed photos.
+            val smallPhoto = Ui.narrow(context)
+            val stackPhoto = with(context.resources.configuration) { screenWidthDp / fontScale < 280 }
             val rowContent = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
+                orientation = if (stackPhoto) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             }
             val thumb = ThumbnailView(context)
             thumb.bind(
@@ -485,16 +503,18 @@ object Screens {
             )
             rowContent.addView(
                 thumb,
-                LinearLayout.LayoutParams(Ui.dp(context, 96), Ui.dp(context, 72)).apply {
+                LinearLayout.LayoutParams(Ui.dp(context, if (smallPhoto) 64 else 96),
+                    Ui.dp(context, if (smallPhoto) 48 else 72)).apply {
                     topMargin = Ui.dp(context, 10)
                 },
             )
-            rowContent.addView(
-                col,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    leftMargin = Ui.dp(context, 10)
-                },
-            )
+            if (stackPhoto) {
+                rowContent.addView(col)
+            } else {
+                rowContent.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = Ui.dp(context, 12)
+                })
+            }
             frame.addView(
                 rowContent,
                 FrameLayout.LayoutParams(
@@ -532,13 +552,18 @@ object Screens {
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, Ui.dp(context, 4), 0, 0)
+            if (Ui.narrow(context)) orientation = LinearLayout.VERTICAL
             tag = "list-summary"
             addView(Ui.text(context, label, 13f, Ui.MUTED, bold = true))
             val bodyView = Ui.text(context, body, 13f, Ui.INK)
             bodyView.maxLines = 2
             bodyView.ellipsize = android.text.TextUtils.TruncateAt.END
-            bodyView.setPadding(Ui.dp(context, 6), 0, 0, 0)
-            addView(bodyView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (Ui.narrow(context)) {
+                addView(bodyView)
+            } else {
+                bodyView.setPadding(Ui.dp(context, 8), 0, 0, 0)
+                addView(bodyView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
         }
     }
 
@@ -553,7 +578,8 @@ object Screens {
         compact: Boolean,
         displayText: String? = null,
     ): TextView {
-        val v = Ui.text(context, displayText ?: article.description, 14f, Ui.INK)
+        val v = Ui.text(context, displayText ?: article.description,
+            if (compact) 14f else 16f, if (compact) Ui.MUTED else Ui.INK)
         v.setPadding(0, Ui.dp(context, 4), 0, 0)
         v.setLineSpacing(0f, 1.15f)
         if (compact) {
@@ -566,26 +592,28 @@ object Screens {
     }
 
     fun summaryLines(context: Context, article: Article, compact: Boolean): LinearLayout {
-        val col = LinearLayout(context).apply {
+        return summaryRows(context, Summary(article.happened, article.whyItMatters, article.impact), compact)
+    }
+
+    private fun summaryRows(context: Context, summary: Summary, compact: Boolean): LinearLayout {
+        val size = if (compact) 14f else 16f
+        val stacked = Ui.narrow(context)
+        return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, Ui.dp(context, 4), 0, 0)
+            summary.presentLines().forEach { (label, body) ->
+                val line = LinearLayout(context).apply {
+                    orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                    setPadding(0, Ui.dp(context, 4), 0, 0)
+                }
+                val key = Ui.text(context, label, size, Ui.MUTED, bold = true)
+                if (!stacked) key.minWidth = kotlin.math.ceil(key.paint.measureText("起きたこと")).toInt()
+                line.addView(key)
+                val value = Ui.text(context, body, size, Ui.INK)
+                if (!stacked) value.setPadding(Ui.dp(context, 8), 0, 0, 0)
+                line.addView(value)
+                addView(line)
+            }
         }
-        val size = if (compact) 13f else 14f
-        listOf(
-            "起きたこと" to article.happened,
-            "なぜ大事" to article.whyItMatters,
-            "影響" to article.impact,
-        ).forEach { (label, body) ->
-            val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            // Noise audit v1 (T12): labels are muted so 30 pink labels do
-            // not compete with the screen title's pink.
-            line.addView(Ui.text(context, label, size, Ui.MUTED, bold = true))
-            val bodyView = Ui.text(context, body, size, Ui.INK)
-            bodyView.setPadding(Ui.dp(context, 6), 0, 0, 0)
-            line.addView(bodyView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            col.addView(line)
-        }
-        return col
     }
 
     /**
@@ -637,24 +665,8 @@ object Screens {
         }
         when {
             summary != null -> {
-                val lines = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(0, Ui.dp(context, 4), 0, 0)
-                    tag = "summary-lines"
-                }
-                summary.presentLines().forEach { (label, body) ->
-                    val line = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                    }
-                    line.addView(Ui.text(context, label, 14f, Ui.MUTED, bold = true))
-                    val bodyView = Ui.text(context, body, 14f, Ui.INK)
-                    bodyView.setPadding(Ui.dp(context, 6), 0, 0, 0)
-                    line.addView(
-                        bodyView,
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                    lines.addView(line)
-                }
+                val lines = summaryRows(context, summary, compact = false)
+                lines.tag = "summary-lines"
                 box.addView(lines)
             }
             failed -> {
@@ -742,7 +754,7 @@ object Screens {
         callbacks: ScreenCallbacks,
     ): View {
         val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (Ui.narrow(context)) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             tag = "summary-block"
         }
@@ -767,10 +779,8 @@ object Screens {
         }
         val label = Ui.text(context, message, 12f, Ui.MUTED)
         label.tag = "summary-status"
-        row.addView(
-            label,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
+        if (Ui.narrow(context)) row.addView(label)
+        else row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (buttonLabel != null) {
             val btn = Ui.text(context, buttonLabel, 13f, Ui.CYAN, bold = true)
             btn.background = Ui.box(context, Ui.PANEL, Ui.CYAN)
@@ -814,37 +824,43 @@ object Screens {
                 rightMargin = Ui.dp(context, 8)
             },
         )
+        val stacked = with(context.resources.configuration) {
+            screenWidthDp / fontScale < if (state.modelState == ModelState.READY) 300 else 360
+        }
+        val controls = if (stacked) LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            row.addView(this, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        } else row
         when (state.modelState) {
             ModelState.READY -> {
                 if (state.showJapanese) {
                     val note = Ui.text(context, "機械翻訳", 12f, Ui.MUTED)
                     note.tag = "machine-translation-note"
-                    row.addView(note)
+                    controls.addView(note)
                 }
-                val spacer = View(context)
-                row.addView(
-                    spacer,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                row.addView(Ui.touchTarget(
+                val choices = LinearLayout(context).apply { gravity = Gravity.END }
+                controls.addView(choices, if (stacked) {
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                } else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                choices.addView(Ui.touchTarget(
                     context,
-                    langChip(context, "日本語", state.showJapanese, "lang-ja") {
+                    Ui.chip(context, "日本語", state.showJapanese, "lang-ja") {
                         callbacks.onToggleLanguage(true)
                     },
                 ))
                 val orig = Ui.touchTarget(
                     context,
-                    langChip(context, "原文", !state.showJapanese, "lang-original") {
+                    Ui.chip(context, "原文", !state.showJapanese, "lang-original") {
                         callbacks.onToggleLanguage(false)
                     },
                 )
                 orig.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { leftMargin = Ui.dp(context, 6) }
-                row.addView(orig)
+                choices.addView(orig)
             }
             ModelState.DOWNLOADING -> {
-                row.addView(Ui.text(context, "翻訳モデルを取得中…", 12f, Ui.MUTED))
+                controls.addView(Ui.text(context, "翻訳モデルを取得中…", 12f, Ui.MUTED))
             }
             ModelState.NOT_DOWNLOADED, ModelState.FAILED -> {
                 val msg = if (state.modelState == ModelState.FAILED) {
@@ -853,10 +869,8 @@ object Screens {
                     "日本語訳には翻訳モデルの取得が必要です（約30MB・Wi-Fi推奨）"
                 }
                 val label = Ui.text(context, msg, 12f, Ui.MUTED)
-                row.addView(
-                    label,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
+                if (stacked) controls.addView(label)
+                else controls.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 val btn = Ui.text(
                     context,
                     if (state.modelState == ModelState.FAILED) "翻訳モデルをもう一度取得" else "翻訳モデルを取得",
@@ -868,34 +882,13 @@ object Screens {
                 btn.contentDescription = "翻訳モデルを取得する"
                 btn.isClickable = true
                 btn.setOnClickListener { callbacks.onDownloadTranslationModel() }
-                row.addView(Ui.touchTarget(context, btn))
+                controls.addView(Ui.touchTarget(context, btn))
             }
         }
         return row
     }
 
     /** Small 日本語／原文 toggle chip (existing palette/fonts only). */
-    private fun langChip(
-        context: Context,
-        label: String,
-        selected: Boolean,
-        tag: String,
-        onClick: () -> Unit,
-    ): TextView {
-        val v = Ui.text(context, label, 12f, if (selected) Ui.INK else Ui.MUTED, bold = selected)
-        v.background = if (selected) {
-            Ui.box(context, Ui.PANEL, Ui.PINK)
-        } else {
-            Ui.box(context, android.graphics.Color.TRANSPARENT, Ui.LINE)
-        }
-        v.setPadding(Ui.dp(context, 10), Ui.dp(context, 5), Ui.dp(context, 10), Ui.dp(context, 5))
-        v.tag = tag
-        v.contentDescription = label
-        v.isClickable = true
-        v.setOnClickListener { onClick() }
-        return v
-    }
-
     /** Tab 0: today's 10 (the one main screen). */
     fun today(
         context: Context,
@@ -906,6 +899,7 @@ object Screens {
         translation: TranslationUiState = TranslationUiState.HIDDEN,
         thumbnails: ThumbnailUiState = ThumbnailUiState.NONE,
         summary: SummaryUiState = SummaryUiState.NONE,
+        liveFeed: Boolean = false,
     ): ScrollView {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -918,8 +912,19 @@ object Screens {
         // icon + short label, not a bare text link.
         val header = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(Ui.text(context, Ui.dateLabel(today.date), 13f, Ui.MUTED))
+        val banner = Ui.text(context, note, 12f, if (liveFeed) Ui.MUTED else Ui.INK)
+        banner.tag = "sample-banner"
+        val dateRow = LinearLayout(context).apply {
+            orientation = if (Ui.narrow(context)) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        }
+        dateRow.addView(Ui.text(context, Ui.dateLabel(today.date), 13f, Ui.MUTED))
+        if (liveFeed) {
+            if (!Ui.narrow(context)) banner.setPadding(Ui.dp(context, 12), 0, 0, 0)
+            dateRow.addView(banner)
+        }
+        titleCol.addView(dateRow)
         val titleView = Ui.text(context, "今日の世界", 26f, Ui.INK, pixel = true)
+        Ui.heading(titleView)
         titleCol.addView(titleView)
         header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val refresh = LinearLayout(context).apply {
@@ -942,24 +947,20 @@ object Screens {
         val refreshParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(refresh, refreshParams)
+        header.addView(Ui.touchTarget(context, refresh), refreshParams)
         col.addView(RooftopView(context), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { bottomMargin = Ui.dp(context, 12) })
         col.addView(header)
 
-        // Honesty banner: says exactly what is on screen (live RSS without
-        // summaries / previous fetch / bundled samples). Noise audit v1
-        // (T4/T5/C3): the label itself is essential and stays, but as a
-        // short quiet label — panel fill, hairline frame, regular text.
-        val banner = Ui.text(context, note, 12f, Ui.INK)
-        banner.background = Ui.box(context, Ui.PANEL, Ui.LINE)
-        banner.setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 12), Ui.dp(context, 8))
-        banner.tag = "sample-banner"
-        val bannerParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = Ui.dp(context, 10); bottomMargin = Ui.dp(context, 10) }
-        col.addView(banner, bannerParams)
+        // Keep samples, cached feeds and recovery states distinct from live news.
+        if (!liveFeed) {
+            banner.background = Ui.box(context, Ui.PANEL)
+            banner.setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 12), Ui.dp(context, 8))
+            col.addView(banner, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = Ui.dp(context, 8) })
+        }
         // v0.15: say once where the 「なぜ大事」 line comes from, when the
         // on-device summary may be available on this device.
         if (library.isLive() && summary.modelState in SUMMARY_HINT_STATES) {
@@ -967,7 +968,7 @@ object Screens {
             hint.tag = "summary-hint"
             val hintParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = Ui.dp(context, 10) }
+            ).apply { topMargin = Ui.dp(context, 4) }
             col.addView(hint, hintParams)
         }
 
@@ -978,7 +979,7 @@ object Screens {
             val strip = translationRow(context, translation, callbacks)
             strip.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = Ui.dp(context, 10) }
+            ).apply { topMargin = Ui.dp(context, 4) }
             col.addView(strip)
         }
 
@@ -1103,10 +1104,10 @@ object Screens {
             emptyLabel.gravity = Gravity.CENTER_HORIZONTAL
             col.addView(emptyLabel)
         } else {
-            savedItems.forEachIndexed { i, (entry, article) ->
-                if (i > 0) col.addView(Ui.divider(context))
+            savedItems.forEach { (entry, article) ->
                 val dateNote = Ui.text(context, "${Ui.dateLabel(entry.savedDate)}に保存", 12f, Ui.MUTED)
                 val wrap = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                wrap.setPadding(0, Ui.dp(context, 12), 0, 0)
                 wrap.addView(dateNote)
                 wrap.addView(articleRow(context, library, article, callbacks, translation, thumbnails, summary))
                 col.addView(wrap)
@@ -1139,7 +1140,7 @@ object Screens {
                 rightMargin = Ui.dp(context, 6)
             },
         )
-        row.addView(Ui.text(context, label, 15f, Ui.CYAN, bold = true))
+        row.addView(Ui.text(context, label, 18f, Ui.CYAN, bold = true).also(Ui::heading))
         return row
     }
 
@@ -1170,14 +1171,11 @@ object Screens {
             setPadding(0, Ui.dp(context, 6), 0, Ui.dp(context, 6))
         }
         val read = library.isRead(article)
-        col.addView(
-            Ui.text(context, article.headline, 14f, if (read) Ui.MUTED else Ui.INK, bold = true),
-        )
         val badge = Ui.sourceBadge(context, article.sourceName)
-        val badgeParams = LinearLayout.LayoutParams(
+        col.addView(badge, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = Ui.dp(context, 4) }
-        col.addView(badge, badgeParams)
+        ).apply { bottomMargin = Ui.dp(context, 6) })
+        col.addView(Ui.text(context, article.headline, Ui.HEADLINE_SP, if (read) Ui.MUTED else Ui.INK, bold = true))
         frame.addView(
             col,
             FrameLayout.LayoutParams(
@@ -1199,6 +1197,7 @@ object Screens {
         }
         val head = Ui.text(context, Ui.dateLabel(day.date), 13f, Ui.MUTED, bold = true)
         head.setPadding(0, Ui.dp(context, 10), 0, Ui.dp(context, 2))
+        Ui.heading(head)
         col.addView(head)
         day.articles.sortedBy { it.order }.forEach { article ->
             col.addView(pastArticleRow(context, library, article, callbacks))
