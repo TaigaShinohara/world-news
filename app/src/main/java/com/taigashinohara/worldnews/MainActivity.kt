@@ -846,7 +846,8 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         val thumbnails = thumbnailUiState()
         val summary = summaryUiState()
         val view = if (tab == 0) {
-            Screens.today(this, library, filter, bannerNote(), this, translation, thumbnails, summary)
+            Screens.today(this, library, filter, bannerNote(), this, translation, thumbnails, summary,
+                liveFeed = feedState == FeedState.LIVE)
         } else {
             Screens.saved(this, library, this, translation, thumbnails, summary)
         }
@@ -942,12 +943,6 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         closeLabel.contentDescription = "記事を閉じる"
         closeLabel.isClickable = true
         closeLabel.setOnClickListener { closeSheet() }
-        val closeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        }
-        closeRow.addView(Ui.touchTarget(this, closeLabel))
-        panel.addView(closeRow)
         // Noise audit v1 (S1): no stage/number label in the sheet — the
         // list row already showed it; the sheet adds no new information
         // by repeating.
@@ -958,8 +953,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         val translated = translationUiState().displayFor(article)
         if (article.isRss && translated == null) onNeedsTranslation(article)
         val starRow = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, Ui.dp(this@MainActivity, 8))
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }
         val art = com.taigashinohara.worldnews.ui.PixelArts
         for (symbol in listOf(art.STAR, art.CAT, art.STAR)) {
@@ -972,7 +966,12 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
                 },
             )
         }
-        panel.addView(starRow)
+        val sheetHeader = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(starRow, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Ui.touchTarget(this@MainActivity, closeLabel))
+        }
+        panel.addView(sheetHeader)
         if (article.isRss) {
             // v0.8: the sheet shows the same feed-published photo, larger
             // (full panel width, fixed height, center crop). The slot is
@@ -993,8 +992,8 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
             Ui.text(
                 this,
                 translated?.headlineJa?.takeIf { it.isNotBlank() } ?: article.headline,
-                17f, Ui.INK, bold = true,
-            ),
+                Ui.DETAIL_SP, Ui.INK, bold = true,
+            ).also(Ui::heading),
         )
         if (article.isRss) {
             // Same honest shape as the list: excerpt verbatim + source + time.
@@ -1011,7 +1010,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         // contentDescription keeps "出典：<name>" for screen readers); the
         // sheet remains the canonical home of the publication time (v1 T14).
         val metaRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (Ui.narrow(this@MainActivity)) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, Ui.dp(this@MainActivity, 12), 0, 0)
         }
@@ -1129,6 +1128,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            minimumHeight = Ui.dp(this@MainActivity, Ui.TARGET_DP)
             background = Ui.box(this@MainActivity, Ui.BG, Ui.CYAN)
             setPadding(0, Ui.dp(this@MainActivity, 10), 0, Ui.dp(this@MainActivity, 10))
             isClickable = true
@@ -1144,7 +1144,7 @@ class MainActivity : ComponentActivity(), ScreenCallbacks {
         row.addView(Ui.text(this, label, 15f, Ui.CYAN, bold = true))
         val p = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = Ui.dp(this@MainActivity, 6) }
+        ).apply { topMargin = Ui.dp(this@MainActivity, 12) }
         row.layoutParams = p
         return row
     }
