@@ -508,8 +508,31 @@ object PixelArts {
         mapOf('M' to MUTED),
     )
 
+    val CAT = PixelArt(
+        "cat",
+        listOf(
+            ".......VVV......VVV.",
+            ".......VNVVVVVVVVNV.",
+            ".......VMMMMMMMMMMV.",
+            "......MMNNNNNNNNNNMM",
+            "......MNNNNNNNNNNNNM",
+            "......MNNNNNNNNNNNNM",
+            "......MMNNNNNNNNNNMM",
+            "........VPPPPPPPPV..",
+            ".VVVV...VNNNNNNNNV..",
+            ".VNNV..VNNNNNNNNNNV.",
+            ".VNVV..VNNNNNNNNNNV.",
+            ".VNV...VNNNNNNNNNNV.",
+            ".VNVVVVVNNNNNNNNNNV.",
+            ".VVNNNNNNNNNNNNNNNV.",
+            "..VVVVVVVVVVVVVVVVV.",
+            "....................",
+        ),
+        mapOf('V' to PURPLE, 'N' to Ui.BG, 'M' to CYAN, 'P' to PINK),
+    )
+
     val ALL: List<PixelArt> = listOf(
-        WORLD_MAP, GLOBE, BOOKMARK, REFRESH, ROCKET, STAR, FLAG,
+        CAT, WORLD_MAP, GLOBE, BOOKMARK, REFRESH, ROCKET, STAR, FLAG,
         TELESCOPE, SATELLITE, TRANSLATE, OPEN_ARROW, FLOPPY, CHECK, CLOSE,
     )
 }

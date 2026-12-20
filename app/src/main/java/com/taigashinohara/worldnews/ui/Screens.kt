@@ -3,7 +3,6 @@ package com.taigashinohara.worldnews.ui
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -64,16 +63,16 @@ object Ui {
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
 
-    val BG = Color.rgb(10, 10, 38) // #0A0A26
-    val PANEL = Color.rgb(23, 23, 68) // #171744
-    val INK = Color.rgb(234, 246, 255) // #EAF6FF (17.64:1 on BG)
-    val MUTED = Color.rgb(195, 205, 242) // #C3CDF2 (12.30:1 on BG; was #A6B0DE, 9.12:1)
-    val PINK = Color.rgb(255, 46, 158) // #FF2E9E
-    val CYAN = Color.rgb(53, 214, 245) // #35D6F5
-    val PURPLE = Color.rgb(123, 47, 247) // #7B2FF7 (design F palette)
+    val BG = Color.rgb(15, 15, 40)
+    val PANEL = Color.rgb(29, 29, 65)
+    val INK = Color.rgb(251, 248, 255)
+    val MUTED = Color.rgb(198, 195, 231)
+    val PINK = Color.rgb(255, 112, 157)
+    val CYAN = Color.rgb(112, 248, 215)
+    val PURPLE = Color.rgb(184, 159, 255)
     val ACCENT = CYAN
-    val LINE = Color.rgb(46, 46, 107) // #2E2E6B
-    val SHEET_BG = PANEL
+    val LINE = Color.rgb(79, 71, 128)
+    val SHEET_BG = Color.rgb(23, 23, 53)
 
     @Volatile
     private var pixelTypeface: Typeface? = null
@@ -165,7 +164,6 @@ object Ui {
     fun sourceColor(sourceName: String): Int = when (sourceName) {
         "BBC" -> PINK
         "Al Jazeera" -> CYAN
-        // v0.9: the palette's until-now unused purple, no new colour added.
         "The Guardian" -> PURPLE
         else -> MUTED
     }
@@ -180,14 +178,7 @@ object Ui {
     /** Small rounded badge with the source's short name. */
     fun sourceBadge(context: Context, sourceName: String): TextView {
         val known = sourceName == "BBC" || sourceName == "Al Jazeera" || sourceName == "The Guardian"
-        // Badge text sits on the source colour: dark text on the bright
-        // pink/cyan, but light text on the Guardian purple (BG on #7B2FF7
-        // would be only 3.3:1; INK on it is ~5.7:1).
-        val badgeText = when {
-            sourceName == "The Guardian" -> INK
-            known -> BG
-            else -> MUTED
-        }
+        val badgeText = if (known) BG else MUTED
         val v = text(
             context, sourceShort(sourceName), 12f,
             badgeText, bold = true,
@@ -205,17 +196,14 @@ object Ui {
 
     /** The article's left grouping bar, coloured by source. */
     fun sourceBar(context: Context, sourceName: String): View = View(context).apply {
-        background = GradientDrawable().apply {
-            cornerRadius = dp(context, 2).toFloat()
-            setColor(sourceColor(sourceName))
-        }
+        setBackgroundColor(sourceColor(sourceName))
     }
 
     /** Order as a number chip (replaces the pixel "STAGE" label, audit v2). */
     fun numberBadge(context: Context, order: Int): TextView {
         val v = text(context, "%02d".format(order), 12f, CYAN, bold = true)
         v.gravity = Gravity.CENTER
-        v.background = box(context, PANEL, CYAN)
+        v.background = box(context, PANEL)
         v.setPadding(dp(context, 6), dp(context, 2), dp(context, 6), dp(context, 2))
         v.contentDescription = "$order 件目"
         return v
@@ -931,7 +919,7 @@ object Screens {
         val header = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val titleCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(Ui.text(context, Ui.dateLabel(today.date), 13f, Ui.MUTED))
-        val titleView = Ui.text(context, "今日の世界", 26f, Ui.PINK, pixel = true)
+        val titleView = Ui.text(context, "今日の世界", 26f, Ui.INK, pixel = true)
         titleCol.addView(titleView)
         header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val refresh = LinearLayout(context).apply {
@@ -955,26 +943,10 @@ object Screens {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(refresh, refreshParams)
-        col.addView(header)
-
-        // Pixel world map (v0.7, DESIGN_PIXEL_v1): the header's
-        // illustration — cyan continents, Japan in pink. Purely
-        // decorative (no information the text doesn't already carry),
-        // so it gets no contentDescription.
-        val mapRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val map = PixelView(context, PixelArts.WORLD_MAP)
-        map.tag = "pixel-world-map"
-        mapRow.addView(
-            map,
-            LinearLayout.LayoutParams(Ui.dp(context, 232), Ui.dp(context, 87)),
-        )
-        val mapParams = LinearLayout.LayoutParams(
+        col.addView(RooftopView(context), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = Ui.dp(context, 6) }
-        col.addView(mapRow, mapParams)
+        ).apply { bottomMargin = Ui.dp(context, 12) })
+        col.addView(header)
 
         // Honesty banner: says exactly what is on screen (live RSS without
         // summaries / previous fetch / bundled samples). Noise audit v1
@@ -1050,7 +1022,7 @@ object Screens {
             col.addView(Ui.divider(context))
             // Noise audit v1 (T16/T17/T18): one end mark only — the
             // duplicate "今日の世界は掴めた" line stays gone. v0.7 adds
-            // the pixel illustration (rocket + two stars) ABOVE the same
+            // the pixel illustration (cat + two stars) ABOVE the same
             // single line; the line still carries the finite ending.
             val endArt = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1064,11 +1036,11 @@ object Screens {
                     gravity = Gravity.CENTER_VERTICAL
                 },
             )
-            val rocket = PixelView(context, PixelArts.ROCKET)
-            rocket.tag = "pixel-rocket"
+            val cat = PixelView(context, PixelArts.CAT)
+            cat.tag = "pixel-cat"
             endArt.addView(
-                rocket,
-                LinearLayout.LayoutParams(Ui.dp(context, 30), Ui.dp(context, 36)),
+                cat,
+                LinearLayout.LayoutParams(Ui.dp(context, 44), Ui.dp(context, 36)),
             )
             val starR = PixelView(context, PixelArts.STAR).apply {
                 recolor = mapOf('S' to Ui.CYAN)
@@ -1154,18 +1126,16 @@ object Screens {
     private fun sectionTitle(context: Context, label: String): View {
         // Noise audit v1 (C2): section titles are read text, not decoration —
         // regular bold font (pixel stays on the screen title only, audit v2).
-        // v0.7: a small pixel star leads the title; the text is unchanged.
+        // v0.7: a small pixel cat leads the title; the text is unchanged.
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, Ui.dp(context, 18), 0, Ui.dp(context, 6))
         }
-        val star = PixelView(context, PixelArts.STAR).apply {
-            recolor = mapOf('S' to Ui.CYAN)
-        }
+        val cat = PixelView(context, PixelArts.CAT)
         row.addView(
-            star,
-            LinearLayout.LayoutParams(Ui.dp(context, 14), Ui.dp(context, 14)).apply {
+            cat,
+            LinearLayout.LayoutParams(Ui.dp(context, 28), Ui.dp(context, 24)).apply {
                 rightMargin = Ui.dp(context, 6)
             },
         )
